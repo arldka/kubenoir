@@ -116,7 +116,7 @@ The format (manifests, images, backstory, rules, findings, solutions) is in
 
 | | |
 |---|---|
-| `make vm` | Build every case's real cluster (`VM_SCENARIO=path` for one). |
+| `make vm` | Build every case's real cluster (`VM_SCENARIO=path` for one). Machines build side by side: `VM_JOBS=n` (default: one per 4 CPUs and 4 GiB of the host). |
 | `make vm-check` | Restore each case, play its solution and each alternate through the guest's shell, require `closed`. A solution that already passed against the same cluster, scenario, machine and judge code is skipped (recorded in `vm/.state/checked.json`; `FORCE=1` plays all). |
 | `make vm-test` | Type check and unit tests of the tooling and the judge. |
 | `make dev`, then `/?case=<id>` | Play it. |

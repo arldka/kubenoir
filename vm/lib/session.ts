@@ -261,9 +261,21 @@ export class CaseMachine {
     return Number(String(r.stdout).trim());
   }
 
-  /** GET a path of the guest's proxy as JSON. */
+  /**
+   * GET a path of the guest's proxy as JSON. The proxy is started in the background and comes
+   * back a second after it is killed, so a refused connection is tried again for a few seconds.
+   */
   async api(path: string): Promise<any> {
-    const res = await this.vm.fetch(`${PROXY}${path}`);
+    let res: Response;
+    for (let tries = 1; ; tries++) {
+      try {
+        res = await this.vm.fetch(`${PROXY}${path}`);
+        break;
+      } catch (e) {
+        if (tries >= 10 || !String((e as Error).message).includes("ECONNREFUSED")) throw e;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
     if (!res.ok) throw new Error(`GET ${path}: HTTP ${res.status}`);
     return res.json();
   }

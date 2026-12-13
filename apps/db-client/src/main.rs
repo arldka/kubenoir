@@ -145,7 +145,6 @@ fn main() {
     kit::info(&format!("{} {} starting (pid 1)", config.name, config.version));
     kit::info("loading configuration from environment");
     let url = std::env::var(&config.database_url_env).unwrap_or_default();
-    kit::sleep(1);
 
     if url.is_empty() {
         kit::error(&format!(
@@ -163,6 +162,7 @@ fn main() {
     };
 
     kit::info(&format!("connecting to {url}"));
+    kit::sleep(1);
     match &config.database {
         Some(db) => check_static(db, &parsed, &url),
         None => log_in(&parsed, &url),

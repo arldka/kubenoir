@@ -27,7 +27,11 @@ test('the whole case can be solved in the browser, and investigating uncovers fi
 	await expect(page.getByText('Connected')).toBeVisible();
 
 	await run(page, 'kubectl get pods', /payments-api-\S+/);
-	await run(page, 'kubectl logs deploy/payments-api', 'DATABASE_URL is not set');
+	// A restored cluster has just started its containers again: a read of the logs that lands
+	// before the app has said why it dies shows less, so ask again, as a player would.
+	await expect(async () => {
+		await run(page, 'kubectl logs deploy/payments-api', 'DATABASE_URL is not set', 10_000);
+	}).toPass({ timeout: 120_000 });
 	// Findings are judged from the command log: the sidebar counts them within a poll or two.
 	await expect(page.getByText('1 / 3')).toBeVisible({ timeout: 30_000 });
 

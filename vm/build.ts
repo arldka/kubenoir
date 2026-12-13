@@ -31,6 +31,8 @@ import type { BaseImage, CaseImage } from "./lib/oci.ts";
 import { baseImage, publishFile, readPublished, trimImages, type Entry } from "./lib/publish.ts";
 import { Judge } from "./lib/judge.ts";
 import { CaseMachine } from "./lib/session.ts";
+import { jobs, pool } from "./lib/pool.ts";
+import { writeIndex } from "./index.ts";
 
 const ROOT = dirname(VM_DIR);
 /** The local registry, as any scenario source serves it (docs/registry.md). */
@@ -189,17 +191,16 @@ function inputsOf(scenario: Scenario, dir: string, manifest: Manifest, base: Bas
   return hash.digest("hex");
 }
 
-/** scenarios/index.json: every case built into the registry, for the case list. */
-function writeIndex(): void {
-  const index = readdirSync(CASES, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && existsSync(join(CASES, d.name, "case.json")))
-    .map((d) => JSON.parse(readFileSync(join(CASES, d.name, "scenario.json"), "utf8")) as Scenario)
-    .filter((s) => s.briefing !== undefined) // without a briefing: a test fixture, not a case
-    .map((s) => ({ id: s.id, title: s.title, objective: s.objective, ...(s.chapter === undefined ? {} : { chapter: s.chapter }) }));
-  writeFileSync(join(CASES, "index.json"), JSON.stringify(index, null, "\t") + "\n");
+/** A case that has to be built: read and checked, with what its cluster is built from. */
+interface Stale {
+  path: string;
+  scenario: Scenario;
+  dir: string;
+  inputs: string;
 }
 
-async function build(path: string, shared: Record<string, Uint8Array>, base: BaseImage, manifest: Manifest): Promise<void> {
+/** Read and check a case; null if its cluster is up to date (its story and rules are copied over). */
+function prepare(path: string, manifest: Manifest, base: BaseImage): Stale | null {
   const scenario: Scenario = JSON.parse(readFileSync(path, "utf8"));
   const dir = dirname(path);
   if ((scenario as { schemaVersion?: unknown }).schemaVersion !== SCHEMA_VERSION) {
@@ -213,8 +214,13 @@ async function build(path: string, shared: Record<string, Uint8Array>, base: Bas
   if (!process.env.FORCE && existsSync(built) && (JSON.parse(readFileSync(built, "utf8")) as CaseMeta).inputs === inputs) {
     copyFileSync(path, join(done, "scenario.json")); // the story and rules may have changed
     log(`${scenario.id}: up to date`);
-    return;
+    return null;
   }
+  return { path, scenario, dir, inputs };
+}
+
+async function build({ path, scenario, dir, inputs }: Stale, shared: Record<string, Uint8Array>, base: BaseImage): Promise<void> {
+  const done = join(CASES, scenario.id);
   // Built aside and swapped in at the end: an interrupted build leaves the last good one.
   const out = `${done}.building`;
   rmSync(out, { recursive: true, force: true });
@@ -313,15 +319,27 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       }
     }
   }
+  // Each case's machine is mostly waiting (the backstory), so several are built side by side
+  // (VM_JOBS; see lib/pool.ts).
   const failed: string[] = [];
+  const stale: Stale[] = [];
   for (const path of list) {
     try {
-      await build(path, shared, base, manifest);
+      const s = prepare(path, manifest, base);
+      if (s) stale.push(s);
     } catch (e) {
       failed.push(relative(ROOT, path));
       console.error((e as Error).stack ?? e);
     }
   }
+  const n = jobs();
+  if (stale.length) log(`building ${stale.length} case(s), ${Math.min(n, stale.length)} at a time`);
+  const results = await pool(stale, n, (s) => build(s, shared, base));
+  results.forEach((r, i) => {
+    if (r.ok) return;
+    failed.push(relative(ROOT, stale[i].path));
+    console.error((r.error as Error).stack ?? r.error);
+  });
   writeIndex();
   log(failed.length ? `failed: ${failed.join(", ")}` : "done");
   process.exit(failed.length ? 1 : 0);

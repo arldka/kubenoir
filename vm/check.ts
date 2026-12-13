@@ -21,6 +21,7 @@ import { createKernel, MemoryFs } from "unkernel";
 import { publishedFiles, REGISTRY, scenarios } from "./build.ts";
 import { distro, VM_DIR } from "./lib/assets.ts";
 import { Judge, type Status } from "./lib/judge.ts";
+import { jobs, pool } from "./lib/pool.ts";
 import { CaseMachine, judgeLoop } from "./lib/session.ts";
 
 const t0 = Date.now();
@@ -62,14 +63,15 @@ async function check(path: string, solution: string): Promise<void> {
   const scenarioJson = readFileSync(path, "utf8");
   const scenario = JSON.parse(scenarioJson);
   const steps: Step[] = JSON.parse(readFileSync(solution, "utf8"));
-  log(`${scenario.id}: playing ${solution.slice(dirname(path).length + 1)}`);
+  const tag = `${scenario.id}/${solution.slice(dirname(path).length + 1).replace(/\.json$/, "")}`;
+  log(`${tag}: playing`);
   const { meta, files } = publishedFiles(scenario.id);
   const machine = await CaseMachine.start({
     sdk: { createKernel, MemoryFs },
     kernel: { cpus: 4, memoryMiB: 3072, distro: await distro() },
     files,
     boot: { mode: "restore", takenAt: meta.takenAt },
-    onProgress: (line) => log(`${scenario.id}: ${line}`),
+    onProgress: (line) => log(`${tag}: ${line}`),
   });
   const judge = Judge.forScenario(scenario);
   try {
@@ -84,15 +86,15 @@ async function check(path: string, solution: string): Promise<void> {
       clockOffset: offset,
       onStatus: (s) => (status = s),
       onError: (e) => (failure = e),
-      onCommand: (c) => log(`judge saw: ${c.words.join(" ").slice(0, 80)} (exit ${c.exitCode}, touched ${JSON.stringify(c.touched)})`),
+      onCommand: (c) => log(`${tag}: judge saw: ${c.words.join(" ").slice(0, 80)} (exit ${c.exitCode}, touched ${JSON.stringify(c.touched)})`),
     });
     try {
       for (const step of steps) {
         if ("command" in step) {
           const r = await machine.sh(`. /etc/profile.d/zz-kubenoire.sh; ${step.command}`);
-          log(`$ ${step.command}\n${(r.stdout + r.stderr).trimEnd().split("\n").slice(0, 6).join("\n")}`);
+          log(`${tag}: $ ${step.command}\n${(r.stdout + r.stderr).trimEnd().split("\n").slice(0, 6).join("\n")}`);
         } else if ("seconds" in step) {
-          log(`waiting ${step.seconds}s`);
+          log(`${tag}: waiting ${step.seconds}s`);
           await new Promise((r) => setTimeout(r, step.seconds * 1000));
         }
       }
@@ -102,18 +104,20 @@ async function check(path: string, solution: string): Promise<void> {
       stop();
     }
     const final = status as Status | null;
-    if (failure) log(`${scenario.id}: judge feed error: ${(failure as Error).message ?? failure}`);
-    log(`${scenario.id}: ${JSON.stringify({ outcome: final?.outcome, findings: final?.findings, report: final?.report })}`);
+    if (failure) log(`${tag}: judge feed error: ${(failure as Error).message ?? failure}`);
+    log(`${tag}: ${JSON.stringify({ outcome: final?.outcome, findings: final?.findings, report: final?.report })}`);
     if (final?.outcome !== "closed") {
       const pods = await machine.sh("kubectl get pods -A");
       throw new Error(`${scenario.id}: expected the case closed, got ${final?.outcome ?? "still open"}\n${pods.stdout}`);
     }
-    log(`${scenario.id}: closed (${solution.slice(dirname(path).length + 1)})`);
+    log(`${tag}: closed`);
   } finally {
     await machine.stop();
   }
 }
 
+// Every solution is played on its own machine, several at a time (VM_JOBS; see lib/pool.ts).
+const todo: { path: string; solution: string; key: string; hash: string }[] = [];
 let failed = 0;
 for (const path of scenarios()) {
   const id = JSON.parse(readFileSync(path, "utf8")).id as string;
@@ -121,18 +125,25 @@ for (const path of scenarios()) {
     const key = `${id}/${solution.slice(dirname(path).length + 1)}`;
     try {
       const hash = checkHash(path, solution, id);
-      if (!process.env.FORCE && checked[key] === hash) {
-        log(`${key}: already closed against the same cluster and rules`);
-        continue;
-      }
-      await check(path, solution);
-      checked[key] = hash;
-      mkdirSync(dirname(CHECKED), { recursive: true });
-      writeFileSync(CHECKED, JSON.stringify(checked, null, 2) + "\n");
+      if (!process.env.FORCE && checked[key] === hash) log(`${key}: already closed against the same cluster and rules`);
+      else todo.push({ path, solution, key, hash });
     } catch (e) {
       failed++;
       console.error((e as Error).stack ?? e);
     }
   }
+}
+const n = jobs();
+if (todo.length) log(`playing ${todo.length} solution(s), ${Math.min(n, todo.length)} at a time`);
+const results = await pool(todo, n, async ({ path, solution, key, hash }) => {
+  await check(path, solution);
+  checked[key] = hash;
+  mkdirSync(dirname(CHECKED), { recursive: true });
+  writeFileSync(CHECKED, JSON.stringify(checked, null, 2) + "\n");
+});
+for (const r of results) {
+  if (r.ok) continue;
+  failed++;
+  console.error((r.error as Error).stack ?? r.error);
 }
 process.exit(failed ? 1 : 0);

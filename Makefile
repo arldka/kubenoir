@@ -29,11 +29,11 @@ vm/node_modules: vm/package.json vm/package-lock.json
 	cd vm && npm ci
 	@touch $@
 
-vm: apps vm/node_modules ## Build every case's cluster into the local registry (skips unchanged ones; FORCE=1); VM_SCENARIO=path for one
-	cd vm && $(if $(VM_SCENARIO),SCENARIO=$(abspath $(VM_SCENARIO))) node build.ts
+vm: apps vm/node_modules ## Build every case's cluster into the local registry (skips unchanged ones; FORCE=1); VM_SCENARIO=path for one, VM_JOBS=n machines at once
+	cd vm && $(if $(VM_SCENARIO),SCENARIO=$(abspath $(VM_SCENARIO))) $(if $(VM_JOBS),VM_JOBS=$(VM_JOBS)) node build.ts
 
-vm-check: vm/node_modules ## Play every case's solution and alternates on its restored cluster (skips ones already passed; FORCE=1); VM_SCENARIO=path for one
-	cd vm && $(if $(VM_SCENARIO),SCENARIO=$(abspath $(VM_SCENARIO))) node check.ts
+vm-check: vm/node_modules ## Play every case's solution and alternates on its restored cluster (skips ones already passed; FORCE=1); VM_SCENARIO=path for one, VM_JOBS=n machines at once
+	cd vm && $(if $(VM_SCENARIO),SCENARIO=$(abspath $(VM_SCENARIO))) $(if $(VM_JOBS),VM_JOBS=$(VM_JOBS)) node check.ts
 
 vm-test: vm/node_modules ## Type-check and unit-test the machine tooling and the judge
 	cd vm && npm run typecheck && npm test
