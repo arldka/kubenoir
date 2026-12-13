@@ -1,4 +1,0 @@
-spec:
-  containers:
-    - name: app
-      image: shop:1.1

@@ -1,88 +1,82 @@
-# Registries: where scenarios and apps come from
+# Registries: where cases come from
 
-The game loads its case (a scenario) and the apps that case's containers run over HTTP. The same
-layout is served by the **local registry**, a folder of static files built from this repository,
-and by any **remote** backend. One client (`frontend/src/lib/registry.ts`) talks to both.
+The game loads its case over HTTP: the scenario, its built cluster, and the machine every case
+runs on. The same layout is served by the **local registry**, a folder of static files built from
+this repository, and by any **remote** source. One client (`frontend/src/lib/registry.ts`) talks
+to both.
 
 ## Layout
 
 ```
-{scenarioSource}/scenarios/index.json        [{ "id", "title", "objective", "chapter"? }]
-{scenarioSource}/scenarios/{id}/scenario.json   the scenario file
-{scenarioSource}/scenarios/{id}/{file}          every file its cluster.manifests and files list,
-                                                at the same relative path
-{appRegistry}/apps/index.json                { "db-client": ["0.2.0"], ... }
-{appRegistry}/apps/{name}/{version}.wasm     the app (wasm32-wasip1)
+{source}/scenarios/index.json             [{ "id", "title", "objective", "chapter"? }]
+{source}/scenarios/{id}/scenario.json     the scenario file
+{source}/scenarios/{id}/case.json         its built cluster: { inputs, takenAt, k3sVersion,
+                                          k3sArgs, files: { name: { sha256, size, parts } } }
+{source}/scenarios/{id}/{part}            the parts of those files (images, server.tar.gz,
+                                          the registry's config, the player's starting files)
+{source}/machine/manifest.json            the machine: { unkernel, k3sVersion, files: {...} }
+{source}/machine/{part}                   k3s, the system images, the guest scripts, the case
+                                          registry, the Alpine image, unkernel.wasm
 ```
 
-- **References.** Scenarios reference apps as `name@version` (`"app": "db-client@0.2.0"`).
-- **Immutable versions.** A published version must never change, because a replayed session
-  (a scenario's `solution.json`, a recorded run) must reach the same verdict and needs the exact same
-  apps. Publish a new version instead.
-- **Safe path segments.** Ids, names and versions use only `A-Z a-z 0-9 . _ -`.
-- **CORS.** A remote registry on another origin must send CORS headers (for example
-  `Access-Control-Allow-Origin: *`), or the browser cannot read it.
+- **Content-named parts.** Every file is published under its content's hash and cut into parts
+  of at most 20 MiB (static hosts limit file sizes), listed with its SHA-256. A part's URL never
+  changes meaning, so the browser keeps it (Cache API) and checks each file it puts together.
+- **A case runs on its source's machine.** The page takes `machine/` beside the `scenarios/`
+  that served the case, so a source is self-contained.
+- **Safe path segments.** Ids use only `A-Z a-z 0-9 . _ -`.
+- **Byte ranges.** The Alpine image is read lazily: its host must answer `Range` requests with
+  `206` and an exact `Content-Range` (Cloudflare Workers' static assets do not, so the demo's
+  Worker cuts them itself: `frontend/src/worker/`).
+- **CORS and isolation.** The page is cross-origin isolated (its CPUs are workers on shared
+  memory), so a source on another origin must send CORS headers (`Access-Control-Allow-Origin`)
+  or `Cross-Origin-Resource-Policy: cross-origin`.
 
 ## The local registry
 
-`make registry` builds it into `frontend/static/registry/` (gitignored), from this repository's
-sources. `make dev`, `make build`, `make check` and `make e2e` run it first.
+`make registry` (= `make vm`) builds it into `frontend/static/registry/` (gitignored) from this
+repository's sources: it builds the apps for arm64, publishes the machine, and builds each case
+that has a `vm` block: boots k3s, applies its manifests, lets its backstory run, saves the cluster
+(see [vm.md](vm.md)). A case whose cluster inputs did not change is skipped (`FORCE=1` rebuilds);
+its `scenario.json` is still copied, so story and rule edits show at once. The index lists every
+built case with a `briefing` (a scenario without one is a test fixture). The folder must be named
+after the scenario's `id`.
 
-1. **Apps.** It builds every app in `apps/` (`make apps`) and publishes each under the version in its
-   `Cargo.toml`.
-2. **Check.** It runs `scenario-check` on every scenario: each must load, and its `solution.json`, if
-   any, must solve it.
-3. **Scenarios.** It publishes each `scenarios/{id}/scenario.json` together with the manifest and
-   case files it references, and lists it in the index. A file without a `briefing` is an engine test fixture and is skipped. The folder
-   must be named after the scenario's `id`, and every app the scenario references must be in the
-   registry.
+## Pointing the game at other sources
 
-## Pointing the game at backends
-
-These are build-time settings (Vite env vars, e.g. in `frontend/.env.local`):
+Build-time settings (Vite env vars, e.g. in `frontend/.env.local`):
 
 | variable | meaning | default |
 |---|---|---|
-| `VITE_SCENARIO_SOURCES` | comma-separated base URLs serving `scenarios/` | the local registry |
-| `VITE_APP_REGISTRIES` | comma-separated base URLs serving `apps/` | the local registry |
+| `VITE_SCENARIO_SOURCES` | comma-separated base URLs serving `scenarios/` and `machine/` | the local registry |
+| `VITE_VM_KERNEL` | where the kernel comes from: `cdn` (jsDelivr, at the SDK's version), `local` (`machine/`), or a URL | `cdn` |
 | `VITE_PROGRESS_URL` | the progress service (reserved, not used yet) | none |
 | `VITE_SCORES_URL` | the scores and leaderboard service (reserved, not used yet) | none |
 
-Lists are tried in order: the first source that has an item wins, and a missing or unreachable one
-falls through to the next. To prefer a backend but keep the shipped content working, list the local
-registry last:
+Sources are tried in order: the first that has a case wins, and a missing or unreachable one falls
+through to the next. Indexes from all sources are merged (an id listed twice comes from the first).
 
 ```
-VITE_SCENARIO_SOURCES=https://scenarios.example.com,/registry
-VITE_APP_REGISTRIES=https://apps.example.com,/registry
+VITE_SCENARIO_SOURCES=https://cases.example.com,/registry
 ```
-
-Scenario indexes from all sources are merged (an id listed twice comes from the first source).
-Fetched apps are cached for the session, because references never change.
 
 ## Choosing the case
 
-The index is in campaign order (by `chapter`, then id). The page plays `?case={id}`, or else the first
-case the player has not solved yet (progress lives in the browser's local storage). The case list in
-the sidebar shows what is done, current and locked, and a solved case offers "Next case". `?case=`
-is a plain link, not a lock: it plays any published case, which is how authors test one. In `make dev` builds,
-`?scenarioUrl=https://…/scenario.json` plays any scenario file. Its apps still come from the
-configured registries, which is handy for trying a scenario before publishing it.
+The index is in campaign order (by `chapter`, then id). The page plays `?case={id}`, or else the
+first case the player has not solved yet (progress lives in the browser's local storage). The case
+list in the sidebar shows what is done, current and locked, and a solved case offers "Next case".
+`?case=` is a plain link, not a lock: it plays any published case, which is how authors test one.
+In `make dev` builds, `?scenarioUrl=https://…/scenarios/{id}/scenario.json` plays a case from any
+source laid out as above.
 
 ## Writing scenarios
 
-Most scenarios are JSON only: pick published apps and configure them (see
-[scenario-format.md](scenario-format.md) and [apps.md](apps.md)). The loop:
+See [scenario-format.md](scenario-format.md) and [vm.md](vm.md). The loop:
 
-1. Put the scenario in `scenarios/{id}/scenario.json`, ideally with a `solution.json`.
-2. Run `make scenario-check SCENARIO=scenarios/{id}/scenario.json` until it passes.
+1. Put the scenario in `scenarios/{id}/` with its manifests, a `solution.json` and, ideally,
+   `alternates/*.json` (other fixes that must work too).
+2. `make vm VM_SCENARIO=scenarios/{id}/scenario.json` builds its cluster;
+   `make vm-check VM_SCENARIO=…` plays its solutions on it.
 3. Play it with `make dev`, then open `/?case={id}`.
 
-You only need Rust for a new kind of app (see [apps.md](apps.md#adding-a-template)).
-
-## Replay
-
-`replay(scenarioJson, filesJson, stepsJson, apps)` re-runs a recorded session on a fresh engine and
-returns its status; it is how `solution.json` files are checked. Because app versions never change,
-the same scenario, files, apps and steps always give the same verdict. Scoring and leaderboards are
-separate services (`VITE_SCORES_URL`) and not part of the registry.
+You only need Rust for a new kind of app (see [apps.md](apps.md)).

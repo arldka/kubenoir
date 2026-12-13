@@ -80,6 +80,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "scribe"
 version = "0.1.0"
 dependencies = [

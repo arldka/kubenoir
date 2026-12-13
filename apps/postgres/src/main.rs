@@ -52,24 +52,21 @@ fn main() {
     let database = setting("POSTGRES_DB").unwrap_or_else(|| user.clone());
     let password = setting("POSTGRES_PASSWORD");
 
-    if !kit::answering_request() {
-        let Some(_) = password else {
-            kit::log(
-                "Error:",
-                "Database is uninitialized and superuser password is not specified.",
-            );
-            kit::log(
-                "",
-                "       You must specify POSTGRES_PASSWORD to a non-empty value for the superuser.",
-            );
-            std::process::exit(1);
-        };
-        kit::info("PostgreSQL init process complete; ready for start up.");
-        kit::sleep(1);
-        kit::info("database system is ready to accept connections");
-    }
-
-    kit::serve(config.port, |request: &Request| {
+    let Some(_) = password else {
+        kit::log(
+            "Error:",
+            "Database is uninitialized and superuser password is not specified.",
+        );
+        kit::log(
+            "",
+            "       You must specify POSTGRES_PASSWORD to a non-empty value for the superuser.",
+        );
+        std::process::exit(1);
+    };
+    kit::info("PostgreSQL init process complete; ready for start up.");
+    kit::sleep(1);
+    kit::info("database system is ready to accept connections");
+    kit::serve(config.port, move |request: &Request| {
         let (who, db, secret) = startup(&request.path);
         if who != user {
             Response::new(401, &format!("FATAL:  role \"{who}\" does not exist"))

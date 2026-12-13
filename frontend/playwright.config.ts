@@ -23,11 +23,12 @@ const port = 4173;
 
 export default defineConfig({
 	testDir: 'e2e',
-	timeout: 90_000,
+	timeout: 420_000,
 	expect: { timeout: 15_000 },
 	retries: 0,
 	webServer: {
-		command: `bun run build && bun run preview --port ${port}`,
+		// The build served the way it is deployed: the Cloudflare Worker and its static assets.
+		command: `bun run build && bunx wrangler dev --port ${port}`,
 		url: `http://localhost:${port}`,
 		reuseExistingServer: !process.env.CI,
 		timeout: 240_000

@@ -1,0 +1,15 @@
+# What the apiserver records for the judge: every write the player makes, and nothing else. The
+# player's kubectl authenticates with k3s's admin credentials (`system:admin`) and acts as
+# `detective` with a per-command uid (vm/guest/kubectl), which each event carries in
+# `impersonatedUser`. A create keeps its response: a created object's name is only there.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived, ResponseStarted]
+rules:
+  - level: RequestResponse
+    users: ["system:admin"]
+    verbs: ["create"]
+  - level: Metadata
+    users: ["system:admin"]
+    verbs: ["update", "patch", "delete", "deletecollection"]
+  - level: None

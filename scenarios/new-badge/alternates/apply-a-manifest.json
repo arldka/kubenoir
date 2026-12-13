@@ -1,0 +1,5 @@
+[
+  {"kind": "eval", "command": "printf 'apiVersion: v1\\nkind: Namespace\\nmetadata:\\n  name: homicide\\n' > desk.yaml"},
+  {"kind": "eval", "command": "kubectl apply -f desk.yaml"},
+  {"kind": "advance", "seconds": 10}
+]

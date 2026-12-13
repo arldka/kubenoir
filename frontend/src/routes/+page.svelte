@@ -11,13 +11,13 @@
 	import RestartCase from '#lib/components/RestartCase.svelte';
 	import Sound from '#lib/components/Sound.svelte';
 	import { armSound } from '#lib/audio/index.js';
-	import { caseStatus, engineState, recordHint, resetEngine, simTime, startClock } from '#lib/engine.js';
+	import { bootProgress, caseStatus, closeCase, clusterTime, machineState, openCase, startClock } from '#lib/case.js';
 	import { loadCompleted, markCompleted, caseState } from '#lib/progress.js';
 	import { pickCase, Registry, sourcesFromEnv, type ScenarioSource, type ScenarioSummary } from '#lib/registry.js';
 	import { caseNumber, parseScenarioMeta, type ScenarioMeta } from '#lib/scenario.js';
 	import Terminal from '#lib/terminal/Terminal.svelte';
 
-	/** Scenarios and apps: the local registry unless the build points elsewhere (docs/registry.md). */
+	/** Cases: the local registry unless the build points elsewhere (docs/registry.md). */
 	// `asset` is typed to files that exist at type-generation time; it only prefixes the base path.
 	const localRegistry = asset('registry' as Parameters<typeof asset>[0]);
 	const registry = new Registry(sourcesFromEnv(import.meta.env, localRegistry));
@@ -55,7 +55,7 @@
 				if (closed) return;
 				scenario = source;
 				meta = parsed;
-				await resetEngine(source, registry);
+				await openCase(source);
 				if (!closed) stopClock = startClock();
 			} catch (e) {
 				loadError = e instanceof Error ? e.message : String(e);
@@ -65,12 +65,13 @@
 			closed = true;
 			stopClock();
 			disarmSound();
+			void closeCase();
 		};
 	});
 
 	$effect(() => {
-		if ($engineState.status === 'ready' && startedAt === null && $simTime) {
-			startedAt = Date.parse($simTime);
+		if ($machineState.status === 'ready' && startedAt === null && $clusterTime) {
+			startedAt = Date.parse($clusterTime);
 		}
 	});
 
@@ -100,7 +101,7 @@
 		startedAt = null;
 		reportShown = false;
 		reportOpen = false;
-		if (scenario) await resetEngine(scenario, registry);
+		if (scenario) await openCase(scenario);
 	}
 </script>
 
@@ -151,13 +152,12 @@
 							Open the case report
 						</button>
 					{/if}
-					<Clock now={$simTime} since={startedAt} secondsLeft={$caseStatus?.secondsLeft ?? null} />
+					<Clock now={$clusterTime} since={startedAt} secondsLeft={$caseStatus?.secondsLeft ?? null} />
 					<Sound />
 					<Hints
 						hints={meta.hints}
 						revealed={hintsRevealed}
 						onrequest={() => {
-							recordHint(hintsRevealed);
 							hintsRevealed = Math.min(hintsRevealed + 1, meta?.hints.length ?? 0);
 						}}
 					/>
@@ -174,16 +174,16 @@
 					class="flex items-center justify-between border-b border-brass/30 px-4 py-1.5 font-typewriter text-xs tracking-widest text-brass uppercase"
 				>
 					<span>Terminal 01 · ops bastion</span>
-					<span aria-live="polite">{$engineState.status === 'ready' ? 'Connected' : $engineState.status}</span>
+					<span aria-live="polite">{$machineState.status === 'ready' ? 'Connected' : $machineState.status}</span>
 				</div>
 
 				<div class="min-h-0 flex-1 p-3">
-					{#if $engineState.status === 'ready'}
-						<Terminal scenarioId={meta.id} title={meta.title} />
-					{:else if $engineState.status === 'error'}
+					{#if $machineState.status === 'ready'}
+						<Terminal title={meta.title} />
+					{:else if $machineState.status === 'error'}
 						<div class="p-4 text-phosphor" role="alert">
 							<p class="font-typewriter text-lg text-amber">The line went dead.</p>
-							<p class="mt-2 text-sm">{$engineState.error}</p>
+							<p class="mt-2 text-sm">{$machineState.error}</p>
 							<button
 								type="button"
 								class="mt-4 rounded border border-amber px-3 py-1.5 font-typewriter text-amber hover:bg-amber/10"
@@ -192,8 +192,17 @@
 								Try again
 							</button>
 						</div>
+					{:else if $machineState.status === 'unsupported'}
+						<div class="p-4 text-phosphor" role="alert">
+							<p class="font-typewriter text-lg text-amber">This browser can't run the case's cluster.</p>
+							<ul class="mt-2 list-disc pl-5 text-sm">
+								{#each $machineState.reasons as reason (reason)}
+									<li>{reason}</li>
+								{/each}
+							</ul>
+						</div>
 					{:else}
-						<p class="p-4 font-typewriter text-amber">Opening the case file…</p>
+						<p class="p-4 font-typewriter text-amber" aria-live="polite">Opening the case file… {$bootProgress}</p>
 					{/if}
 				</div>
 			</section>

@@ -1,6 +1,0 @@
-apiVersion: v1
-data:
-  only: this
-kind: ConfigMap
-metadata:
-  name: settings

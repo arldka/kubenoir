@@ -1,6 +1,10 @@
 import { writable, type Readable } from 'svelte/store';
 
-import type { KeyValueStorage } from '../terminal/history';
+/** Where settings are kept: `localStorage`, or a stand-in in tests. */
+export interface KeyValueStorage {
+	getItem(key: string): string | null;
+	setItem(key: string, value: string): void;
+}
 
 export interface SoundSettings {
 	/** Master volume, 0 to 1. */

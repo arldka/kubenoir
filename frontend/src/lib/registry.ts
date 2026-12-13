@@ -1,20 +1,18 @@
 /**
- * Where scenarios and apps come from. The local registry (`/registry`, built by `make registry`)
- * and any remote backend serve the same layout (docs/registry.md), so one client handles both:
+ * Where cases come from. The local registry (`/registry`, built by `make registry`) and any
+ * remote source serve the same layout (docs/registry.md), so one client handles both:
  *
- *   {scenarioSource}/scenarios/index.json            [{ id, title, objective, chapter? }]
- *   {scenarioSource}/scenarios/{id}/scenario.json
- *   {scenarioSource}/scenarios/{id}/{manifest}       the files its cluster.manifests lists
- *   {appRegistry}/apps/{name}/{version}.wasm
+ *   {source}/scenarios/index.json             [{ id, title, objective, chapter? }]
+ *   {source}/scenarios/{id}/scenario.json     the case
+ *   {source}/scenarios/{id}/case.json         its built cluster, and the files it lists
+ *   {source}/machine/manifest.json            the machine every case runs on, and its files
  *
- * Each list of sources is tried in order; the first that has the item wins.
+ * Sources are tried in order; the first that has the case wins. A case's machine comes from the
+ * source that served the case (see `machineUrl`).
  */
-
 export interface Sources {
-	/** Base URLs serving `scenarios/`. */
+	/** Base URLs serving `scenarios/` and `machine/`. */
 	scenarios: string[];
-	/** Base URLs serving `apps/`. */
-	apps: string[];
 	/** Reserved for the progress service (not used yet). */
 	progress?: string;
 	/** Reserved for the scores/leaderboard service (not used yet). */
@@ -36,11 +34,19 @@ export function inCampaignOrder(cases: ScenarioSummary[]): ScenarioSummary[] {
 	);
 }
 
-/** A scenario file and the folder its manifest references are relative to. */
+/** A scenario file and the folder its built cluster is in. */
 export interface ScenarioSource {
 	json: string;
 	/** URL of the scenario's folder, ending in `/`. */
 	base: string;
+}
+
+/**
+ * Where the machine a case runs on is published: `machine/` beside the source's `scenarios/`
+ * (`/registry/scenarios/case/` → `/registry/machine`).
+ */
+export function machineUrl(source: ScenarioSource): string {
+	return source.base.replace(/[^/]+\/[^/]+\/$/, 'machine');
 }
 
 /** The folder of a file URL: everything up to and including the last `/`. */
@@ -60,40 +66,27 @@ function list(value: unknown): string[] {
 }
 
 /**
- * Sources from build-time env (`VITE_SCENARIO_SOURCES`, `VITE_APP_REGISTRIES`: comma-separated
- * base URLs; `VITE_PROGRESS_URL`, `VITE_SCORES_URL`). Unset lists default to the local registry
- * under `localBase` (the app's base path + `/registry`).
+ * Sources from build-time env (`VITE_SCENARIO_SOURCES`: comma-separated base URLs;
+ * `VITE_PROGRESS_URL`, `VITE_SCORES_URL`). Unset, the local registry under `localBase` (the app's
+ * base path + `/registry`).
  */
 export function sourcesFromEnv(env: Env, localBase: string): Sources {
 	const local = [localBase.replace(/\/+$/, '')];
 	const scenarios = list(env.VITE_SCENARIO_SOURCES);
-	const apps = list(env.VITE_APP_REGISTRIES);
 	const optional = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
 	return {
 		scenarios: scenarios.length ? scenarios : local,
-		apps: apps.length ? apps : local,
 		progress: optional(env.VITE_PROGRESS_URL),
 		scores: optional(env.VITE_SCORES_URL)
 	};
 }
 
-/** Ids, app names and versions become URL path segments: keep them to safe characters. */
+/** Ids become URL path segments: keep them to safe characters. */
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-/** Split `name@version`, or throw if it is not a safe app reference. */
-export function parseAppRef(ref: string): { name: string; version: string } {
-	const [name, version, ...rest] = ref.split('@');
-	if (!name || !version || rest.length || !SEGMENT.test(name) || !SEGMENT.test(version)) {
-		throw new Error(`Invalid app reference "${ref}" (expected name@version)`);
-	}
-	return { name, version };
-}
 
 export class Registry {
 	readonly #sources: Sources;
 	readonly #fetch: typeof fetch;
-	/** App bytes by reference. References are immutable, so a fetched app never goes stale. */
-	readonly #apps = new Map<string, Promise<Uint8Array>>();
 
 	constructor(sources: Sources, fetchFn: typeof fetch = fetch) {
 		this.#sources = sources;
@@ -158,42 +151,6 @@ export class Registry {
 			`Case "${id}"`
 		);
 		return { json: await response.text(), base: folderOf(url) };
-	}
-
-	/**
-	 * The text of each manifest a scenario references (`refs`, already checked by the engine's
-	 * `requiredFiles` to be safe relative paths), fetched in parallel from the scenario's folder.
-	 */
-	async fetchManifests(source: ScenarioSource, refs: string[]): Promise<Record<string, string>> {
-		const entries = await Promise.all(
-			refs.map(async (ref) => {
-				const url = source.base + ref.replace(/^(\.\/)+/, '');
-				const response = await this.#fetch(url);
-				if (!response.ok) throw new Error(`Manifest ${ref} could not be fetched; tried ${url} (${response.status})`);
-				return [ref, await response.text()] as const;
-			})
-		);
-		return Object.fromEntries(entries);
-	}
-
-	/** The bytes of each app reference, fetched in parallel and cached. */
-	async fetchApps(refs: string[]): Promise<Map<string, Uint8Array>> {
-		const entries = await Promise.all(refs.map(async (ref) => [ref, await this.#app(ref)] as const));
-		return new Map(entries);
-	}
-
-	#app(ref: string): Promise<Uint8Array> {
-		let pending = this.#apps.get(ref);
-		if (!pending) {
-			const { name, version } = parseAppRef(ref);
-			pending = this.#first(this.#sources.apps, `apps/${name}/${version}.wasm`, `App ${ref}`).then(
-				async ({ response }) => new Uint8Array(await response.arrayBuffer())
-			);
-			// A failure is not cached, so a later attempt (e.g. after a backend recovers) retries.
-			pending.catch(() => this.#apps.delete(ref));
-			this.#apps.set(ref, pending);
-		}
-		return pending;
 	}
 }
 

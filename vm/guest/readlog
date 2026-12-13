@@ -1,0 +1,19 @@
+#!/bin/sh
+# Kubenoire: cat, head, tail, less, more, vi and vim as the player runs them. Each file the player
+# opens is logged for the judge (`findings` with verb `cat`), one line each:
+# <epoch> TAB <command> TAB <absolute path>. Only the player's shell logs (its profile sets
+# KUBENOIRE_PLAYER), so the cluster's own scripts reading files leave no trace. Then the real
+# command (busybox's) runs.
+name=$(basename "$0")
+[ "$name" = vim ] && name=vi
+if [ -n "${KUBENOIRE_PLAYER:-}" ]; then
+	now=$(date +%s)
+	for arg in "$@"; do
+		case $arg in -*) continue ;; esac
+		[ -f "$arg" ] || continue
+		path=$(realpath "$arg" 2>/dev/null) || continue
+		case $path in /proc/* | /sys/* | /dev/*) continue ;; esac
+		printf '%s\t%s\t%s\n' "$now" "$name" "$path" >>/var/log/kubenoire/reads.log 2>/dev/null
+	done
+fi
+exec /bin/busybox "$name" "$@"

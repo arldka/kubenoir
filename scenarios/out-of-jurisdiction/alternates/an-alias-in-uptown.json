@@ -1,0 +1,6 @@
+[
+  {"kind": "eval", "command": "kubectl logs deploy/payments-api -n uptown"},
+  {"kind": "eval", "command": "printf 'apiVersion: v1\\nkind: Service\\nmetadata:\\n  name: postgres\\n  namespace: uptown\\nspec:\\n  type: ExternalName\\n  externalName: postgres.downtown.svc.cluster.local\\n' > alias.yaml"},
+  {"kind": "eval", "command": "kubectl apply -f alias.yaml"},
+  {"kind": "advance", "seconds": 60}
+]

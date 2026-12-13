@@ -17,77 +17,117 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Formatting, lints and the engine's and template apps' tests. Mirrors `make lint` and the
-  # Rust half of `make test`.
-  engine:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown, wasm32-wasip1
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: engine
-      - run: cargo fmt --manifest-path engine/Cargo.toml --check
-      - run: cargo fmt --all --manifest-path apps/Cargo.toml --check
-      - run: cargo clippy --manifest-path engine/Cargo.toml --all-targets -- -D warnings
-      - run: cargo clippy --manifest-path apps/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path engine/Cargo.toml
-      - run: cargo test --manifest-path apps/Cargo.toml
-
-  # Upstream fidelity goldens: regenerates them with upstream Kubernetes (oracle/, Go) and fails
-  # if they differ from the checked-in ones. Mirrors `make fidelity`.
-  fidelity:
+  # Formatting, lints and the template apps' tests. Mirrors `make lint` and the Rust part of
+  # `make test`.
+  apps:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: oracle/go.mod
-          cache-dependency-path: oracle/go.sum
-      - run: make fidelity
+          targets: aarch64-unknown-linux-musl
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps
+      - run: make lint
+      - run: cargo test --manifest-path apps/Cargo.toml
 
-  # Builds the engine to WASM and the local registry (apps + scenarios, checked) once; the frontend
-  # jobs reuse both. Mirrors `make wasm` and `make registry`.
-  wasm:
+  # The machine tooling's and the judge's tests (`make vm-test`), and the list of cases for `vm`.
+  cases:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    outputs:
+      ids: ${{ steps.ids.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: vm/package-lock.json
+      - run: make vm-test
+      - id: ids
+        run: echo "ids=$(ls scenarios/*/scenario.json | cut -d/ -f2 | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  # Every case's cluster built (k3s in unkernel, under Node) and every solution and alternate
+  # played on it, one runner per case. Mirrors `make vm` and `make vm-check`. A case whose inputs
+  # did not change is not built again, and a solution that already passed against the same
+  # cluster and rules is not played again: both records come back from the cache.
+  #
+  # The guest CPU is emulated (arm64 on WebAssembly), so this is CPU-bound; set the repository
+  # variable VM_RUNNER (e.g. `ubuntu-24.04-arm`) to run it elsewhere.
+  vm:
+    needs: cases
+    runs-on: ${{ vars.VM_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.cases.outputs.ids) }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown, wasm32-wasip1
+          targets: aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: engine
-          key: wasm
-      - uses: taiki-e/install-action@v2
+          workspaces: apps
+          key: vm
+      - uses: actions/setup-node@v7
         with:
-          tool: wasm-pack
-      - uses: oven-sh/setup-bun@v2
-      - run: wasm-pack build engine --target web --out-dir ../frontend/src/lib/wasm --no-default-features
-      - run: cargo build --manifest-path apps/Cargo.toml --release --target wasm32-wasip1
-      - run: cargo run -q --manifest-path engine/Cargo.toml --bin scenario-check -- scenarios/*/scenario.json
-      - run: bun scripts/build-registry.ts
+          node-version: 24
+          cache: npm
+          cache-dependency-path: vm/package-lock.json
+      # Pinned downloads (k3s, its images, the Alpine image): they change only with the pins.
+      - uses: actions/cache@v6
+        with:
+          path: vm/.cache
+          key: vm-downloads-${{ hashFiles('vm/lib/assets.ts', 'vm/package-lock.json') }}
+      # This case's build and passed checks, from the last successful run (each run saves its own).
+      - uses: actions/cache@v6
+        with:
+          path: |
+            frontend/static/registry/scenarios/${{ matrix.id }}
+            vm/.state
+          key: vm-case-${{ matrix.id }}-${{ github.sha }}
+          restore-keys: vm-case-${{ matrix.id }}-
+      - run: make vm VM_SCENARIO=scenarios/${{ matrix.id }}/scenario.json
+      - run: make vm-check VM_SCENARIO=scenarios/${{ matrix.id }}/scenario.json
       - uses: actions/upload-artifact@v7
         with:
-          name: wasm
-          path: frontend/src/lib/wasm
+          name: registry-${{ matrix.id }}
+          path: frontend/static/registry
           retention-days: 3
+
+  # The cases' registries side by side (the machine's files are the same in each), with the case
+  # list rebuilt, handed to the jobs that need the local registry.
+  registry:
+    needs: vm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: registry-*
+          merge-multiple: true
+          path: frontend/static/registry
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node vm/index.ts
       - uses: actions/upload-artifact@v7
         with:
           name: registry
           path: frontend/static/registry
           retention-days: 3
 
-  # Types, unit tests (including the terminal against a headless xterm) and the production build.
-  # Mirrors `make check`, the frontend half of `make test`, and `make build`.
+  # Types, unit tests and the production build. Mirrors `make check`, the frontend part of
+  # `make test`, and `make build`.
   frontend:
-    needs: wasm
+    needs: registry
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -95,10 +135,6 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: wasm
-          path: frontend/src/lib/wasm
       - uses: actions/download-artifact@v8
         with:
           name: registry
@@ -109,20 +145,17 @@ jobs:
       - run: bun run test
       - run: bun run build
 
-  # Plays the game in a real browser. Mirrors `make e2e`.
+  # Plays a case in a real browser, on its real cluster, with the build served by `wrangler dev`
+  # as the Worker serves it. Mirrors `make e2e`.
   e2e:
-    needs: wasm
+    needs: registry
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: wasm
-          path: frontend/src/lib/wasm
       - uses: actions/download-artifact@v8
         with:
           name: registry
@@ -133,6 +166,7 @@ jobs:
       - run: bun run test:e2e
         env:
           CI: "true"
+          WRANGLER_SEND_METRICS: "false"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -140,14 +174,15 @@ jobs:
           path: frontend/test-results
           retention-days: 7
 
-  # Live demo: publishes the production build to a Cloudflare Worker (static assets, no script)
-  # once every other job has passed on main. Needs the CLOUDFLARE_API_TOKEN and
-  # CLOUDFLARE_ACCOUNT_ID repository secrets.
+  # Live demo: publishes the production build (the cases' clusters included) to a Cloudflare
+  # Worker (static assets, plus a script answering byte ranges for the machine's files) once
+  # every other job has passed on main. Needs the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
+  # repository secrets.
   deploy:
-    needs: [engine, fidelity, frontend, e2e]
+    needs: [apps, registry, frontend, e2e]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     concurrency:
       group: deploy-production
       cancel-in-progress: false
@@ -161,10 +196,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: wasm
-          path: frontend/src/lib/wasm
-      - uses: actions/download-artifact@v8
-        with:
           name: registry
           path: frontend/static/registry
       - uses: oven-sh/setup-bun@v2
@@ -175,5 +206,5 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: frontend
-          wranglerVersion: "4.156.0"
+          wranglerVersion: "4.169.0"
           command: deploy

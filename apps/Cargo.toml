@@ -1,9 +1,10 @@
-# Template container apps. Each member is a small real program built for `wasm32-wasip1`; the engine
-# embeds the binaries and runs one per container start (see `engine/src/apps/`). Scenarios pick a
-# template per image and configure it; see `docs/apps.md`.
+# Template container apps and the case registry. Each app is a small real program, built as a
+# static Linux binary for `aarch64-unknown-linux-musl` and packed as a case's container image;
+# scenarios pick a template per image and configure it (see `docs/apps.md`). `registry` runs on
+# the case's node and serves those images (see `docs/vm.md`).
 [workspace]
 resolver = "2"
-members = ["kit", "db-client", "echo-env", "http-responder", "nginx", "postgres", "script", "scribe", "watcher"]
+members = ["kit", "db-client", "echo-env", "http-responder", "nginx", "postgres", "registry", "script", "scribe", "watcher"]
 
 [workspace.package]
 edition = "2021"

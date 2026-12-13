@@ -1,4 +1,0 @@
-spec:
-  ingress:
-    - from:
-        - namespaceSelector: {}

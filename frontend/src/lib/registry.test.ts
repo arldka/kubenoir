@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { parseAppRef, pickCase, Registry, sourcesFromEnv, type Sources } from './registry';
+import { machineUrl, pickCase, Registry, sourcesFromEnv, type Sources } from './registry';
 
 /** A fake `fetch` over `url -> body`; anything else is a 404, and `down` hosts throw. */
 function fakeFetch(files: Record<string, string | Uint8Array>, down: string[] = []) {
@@ -15,7 +15,6 @@ function fakeFetch(files: Record<string, string | Uint8Array>, down: string[] = 
 
 const sources = (over: Partial<Sources> = {}): Sources => ({
 	scenarios: ['https://remote', '/registry'],
-	apps: ['https://remote', '/registry'],
 	...over
 });
 
@@ -23,7 +22,6 @@ describe('sourcesFromEnv', () => {
 	it('defaults to the local registry', () => {
 		expect(sourcesFromEnv({}, '/registry')).toEqual({
 			scenarios: ['/registry'],
-			apps: ['/registry'],
 			progress: undefined,
 			scores: undefined
 		});
@@ -33,7 +31,6 @@ describe('sourcesFromEnv', () => {
 		const s = sourcesFromEnv(
 			{
 				VITE_SCENARIO_SOURCES: ' https://a/ , /registry',
-				VITE_APP_REGISTRIES: 'https://apps',
 				VITE_PROGRESS_URL: 'https://progress',
 				VITE_SCORES_URL: ' '
 			},
@@ -41,22 +38,16 @@ describe('sourcesFromEnv', () => {
 		);
 		expect(s).toEqual({
 			scenarios: ['https://a', '/registry'],
-			apps: ['https://apps'],
 			progress: 'https://progress',
 			scores: undefined
 		});
 	});
 });
 
-describe('parseAppRef', () => {
-	it('splits name@version', () => {
-		expect(parseAppRef('db-client@0.1.0')).toEqual({ name: 'db-client', version: '0.1.0' });
-	});
-
-	it('rejects anything that is not a safe reference', () => {
-		for (const bad of ['db-client', '@1', 'a@', 'a@b@c', '../x@1', 'a@../1', 'a b@1']) {
-			expect(() => parseAppRef(bad), bad).toThrow(/Invalid app reference/);
-		}
+describe('machineUrl', () => {
+	it('is the machine folder of the source that served the case', () => {
+		expect(machineUrl({ json: '', base: '/registry/scenarios/case/' })).toBe('/registry/machine');
+		expect(machineUrl({ json: '', base: 'https://remote/x/scenarios/case/' })).toBe('https://remote/x/machine');
 	});
 });
 
@@ -71,24 +62,6 @@ describe('Registry', () => {
 			'https://remote/scenarios/case/scenario.json',
 			'/registry/scenarios/case/scenario.json'
 		]);
-	});
-
-	it('fetches manifests from the folder of the source that served the scenario', async () => {
-		const fetch = fakeFetch({
-			'https://remote/scenarios/case/scenario.json': '{}',
-			'https://remote/scenarios/case/manifests/a.yaml': 'A',
-			'https://remote/scenarios/case/b.yaml': 'B',
-			'/registry/scenarios/case/manifests/a.yaml': 'LOCAL'
-		});
-		const registry = new Registry(sources(), fetch);
-		const source = await registry.fetchScenario('case');
-		expect(await registry.fetchManifests(source, ['manifests/a.yaml', './b.yaml'])).toEqual({
-			'manifests/a.yaml': 'A',
-			'./b.yaml': 'B'
-		});
-		await expect(registry.fetchManifests(source, ['gone.yaml'])).rejects.toThrow(
-			'Manifest gone.yaml could not be fetched; tried https://remote/scenarios/case/gone.yaml (404)'
-		);
 	});
 
 	it('names every place it tried when a scenario is missing', async () => {
@@ -133,30 +106,6 @@ describe('Registry', () => {
 		});
 		const list = await new Registry(sources({ scenarios: ['/registry'] }), fetch).listScenarios();
 		expect(list.map((s) => s.id)).toEqual(['first', 'second', 'late', 'alpha', 'odd', 'zeta']);
-	});
-
-	it('fetches apps with fallback, in parallel, and caches them by reference', async () => {
-		const fetch = fakeFetch({
-			'https://remote/apps/db-client/0.1.0.wasm': new Uint8Array([1, 2]),
-			'/registry/apps/nginx/0.1.0.wasm': new Uint8Array([3])
-		});
-		const registry = new Registry(sources(), fetch);
-		const apps = await registry.fetchApps(['db-client@0.1.0', 'nginx@0.1.0']);
-		expect([...apps.get('db-client@0.1.0')!]).toEqual([1, 2]);
-		expect([...apps.get('nginx@0.1.0')!]).toEqual([3]);
-		const calls = fetch.mock.calls.length;
-		await registry.fetchApps(['db-client@0.1.0']);
-		expect(fetch.mock.calls.length).toBe(calls);
-	});
-
-	it('does not cache a failed app fetch', async () => {
-		const files: Record<string, Uint8Array> = {};
-		const registry = new Registry(sources({ apps: ['/registry'] }), fakeFetch(files));
-		await expect(registry.fetchApps(['db-client@9.9.9'])).rejects.toThrow(
-			'App db-client@9.9.9 could not be fetched; tried /registry/apps/db-client/9.9.9.wasm (404)'
-		);
-		files['/registry/apps/db-client/9.9.9.wasm'] = new Uint8Array([7]);
-		expect([...(await registry.fetchApps(['db-client@9.9.9'])).get('db-client@9.9.9')!]).toEqual([7]);
 	});
 });
 

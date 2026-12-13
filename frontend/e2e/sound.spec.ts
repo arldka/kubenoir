@@ -42,14 +42,16 @@ const audio = (page: Page) =>
 
 const masterGain = async (page: Page) => (await audio(page)).master as number | null;
 
-async function openGame(page: Page) {
+/** The page, and (`terminal`) its case's cluster up with the shell's prompt showing (~40 s). */
+async function openGame(page: Page, { terminal = false } = {}) {
 	const problems: string[] = [];
 	page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
 	page.on('console', (m) => m.type() === 'error' && problems.push(`console: ${m.text()}`));
 	page.on('requestfailed', (r) => problems.push(`request failed: ${r.url()}`));
 	await spyOnAudio(page);
 	await page.goto('/');
-	await expect(page.locator('.xterm-rows')).toContainText('detective@cluster:~$');
+	await expect(page.getByRole('heading', { name: 'Sound' })).toBeVisible();
+	if (terminal) await expect(page.locator('.xterm-rows')).toContainText('detective@cluster:~#', { timeout: 240_000 });
 	return problems;
 }
 
@@ -107,16 +109,16 @@ test('volume and mute are remembered across reloads', async ({ page }) => {
 	await page.getByTestId('mute-toggle').click();
 
 	await page.reload();
-	await expect(page.locator('.xterm-rows')).toContainText('detective@cluster:~$');
+	await expect(page.getByRole('heading', { name: 'Sound' })).toBeVisible();
 	await expect(page.getByTestId('volume-slider')).toHaveValue('25');
 	await expect(page.getByTestId('mute-toggle')).toHaveAttribute('aria-pressed', 'true');
 
-	await page.locator('.xterm').click();
+	await page.getByRole('heading', { name: 'Sound' }).click();
 	await expect.poll(() => masterGain(page)).toBeCloseTo(0, 1); // muted from the first moment
 });
 
 test('typing makes typewriter sounds, and not while muted', async ({ page }) => {
-	const problems = await openGame(page);
+	const problems = await openGame(page, { terminal: true });
 	await page.locator('.xterm').click();
 	await expect.poll(() => masterGain(page)).toBeCloseTo(0.36, 1);
 

@@ -1,0 +1,10 @@
+[package]
+name = "registry"
+version = "0.1.0"
+description = "The case's container registry: serves the case's images to the node, with per-repository logins"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
