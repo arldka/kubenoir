@@ -2,8 +2,12 @@
 	"name": "kubenoir",
 	"compatibility_date": "2026-11-14",
 	"routes": [{ "pattern": "kubenoir.arldka.cloud", "custom_domain": true }],
+	// For the registry (src/worker): byte ranges, which the static assets ignore, and 404s.
+	"main": "./src/worker/index.ts",
 	"assets": {
 		"directory": "./build",
-		"not_found_handling": "single-page-application"
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/registry/*"]
 	}
 }

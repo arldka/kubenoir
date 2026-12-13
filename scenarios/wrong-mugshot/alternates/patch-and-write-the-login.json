@@ -1,0 +1,7 @@
+[
+  {"kind": "eval", "command": "kubectl patch deployment evidence-api -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"evidence-api\",\"image\":\"registry.example.com/evidence:2.4.1\"}]}}}}'"},
+  {"kind": "eval", "command": "printf '{\"auths\":{\"registry.example.com\":{\"auth\":\"%s\"}}}' \"$(echo -n scanner:s3cr3t-badge | base64)\" > config.json"},
+  {"kind": "eval", "command": "kubectl create secret generic login --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=config.json"},
+  {"kind": "eval", "command": "kubectl patch deployment badge-scanner -p '{\"spec\":{\"template\":{\"spec\":{\"imagePullSecrets\":[{\"name\":\"login\"}]}}}}'"},
+  {"kind": "advance", "seconds": 90}
+]

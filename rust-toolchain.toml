@@ -1,7 +1,7 @@
-# Pin the toolchain so every machine (and CI) builds the engine the same way. rustup installs the
-# WASM targets (the engine's, and wasip1 for the template apps in `apps/`) and the lint/format
+# Pin the toolchain so every machine (and CI) builds the apps the same way. rustup installs the
+# target (the apps are arm64 Linux programs, the cases' container images) and the lint/format
 # tools automatically the first time cargo runs here.
 [toolchain]
 channel = "stable"
-targets = ["wasm32-unknown-unknown", "wasm32-wasip1"]
+targets = ["aarch64-unknown-linux-musl"]
 components = ["clippy", "rustfmt"]

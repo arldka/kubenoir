@@ -1,4 +1,4 @@
-/** The player-facing parts of a scenario file. The engine reads the rest. */
+/** The player-facing parts of a scenario file. The judge (vm/lib) reads the rules. */
 export interface ScenarioMeta {
 	id: string;
 	title: string;
@@ -8,7 +8,7 @@ export interface ScenarioMeta {
 	hints: string[];
 }
 
-export const SUPPORTED_SCHEMA_VERSION = 2;
+export const SUPPORTED_SCHEMA_VERSION = 3;
 
 /** Parse and validate scenario metadata, with errors an author can act on. */
 export function parseScenarioMeta(json: string): ScenarioMeta {

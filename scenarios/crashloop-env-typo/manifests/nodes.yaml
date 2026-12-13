@@ -1,9 +1,0 @@
-apiVersion: v1
-kind: Node
-metadata:
-  name: worker-1
----
-apiVersion: v1
-kind: Node
-metadata:
-  name: worker-2

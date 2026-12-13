@@ -1,2 +1,7 @@
 /_app/immutable/*
   Cache-Control: public, max-age=31536000, immutable
+
+# Cross-origin isolation, for the real-cluster runtime's CPU workers (see vite.config.ts).
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp

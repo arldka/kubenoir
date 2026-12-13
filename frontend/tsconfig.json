@@ -1,8 +1,9 @@
 {
 	"extends": "$app/tsconfig",
 	"compilerOptions": {
-		"strict": true
+		"strict": true,
+		// The real-cluster code in /vm is TypeScript Node runs as is: imports name their `.ts`.
+		"allowImportingTsExtensions": true
 	},
-	"include": ["src", "vite.config.ts"],
-	"exclude": ["src/lib/wasm/**/*.js"]
+	"include": ["src", "vite.config.ts"]
 }

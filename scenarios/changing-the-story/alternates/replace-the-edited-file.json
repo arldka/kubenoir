@@ -1,0 +1,6 @@
+[
+  {"kind": "eval", "command": "kubectl logs informant -n homicide"},
+  {"kind": "eval", "command": "sed 's/value: harbor/value: docks/' case/informant.yaml > informant.yaml"},
+  {"kind": "eval", "command": "kubectl replace --force -f informant.yaml"},
+  {"kind": "advance", "seconds": 30}
+]

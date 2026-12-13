@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: Pod
-metadata: {name: odd, namespace: default}
-spec:
-  containers:
-    - {name: app, image: "Shop:1.0"}

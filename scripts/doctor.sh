@@ -21,42 +21,28 @@ case "$cargo_path" in
   *) bad cargo "$cargo_path is not rustup's cargo; put ~/.cargo/bin first on PATH or remove the system Rust" ;;
 esac
 
-rustc_path="$(command -v rustc || true)"
-case "$rustc_path" in
-  "$HOME"/.cargo/*) ok rustc "$(rustc --version 2>/dev/null)" ;;
-  "") bad rustc "not found" ;;
-  *) bad rustc "$rustc_path is a system Rust without the wasm target (try: sudo pacman -Rns rust)" ;;
-esac
-if [ -x /usr/bin/rustc ]; then
-  warn system-rust "/usr/bin/rustc exists; it can shadow rustup in shells where ~/.cargo/bin is not first"
-fi
-
-# Go only runs the upstream fidelity oracle (make oracle-goldens / make fidelity), never the game.
-want_go="$(sed -n 's/^go //p' oracle/go.mod 2>/dev/null)"
-if command -v go >/dev/null 2>&1; then
-  ok go "$(go version) (oracle/go.mod wants $want_go)"
+# The apps are arm64 Linux programs, linked with the toolchain's own rust-lld (no C toolchain).
+target=aarch64-unknown-linux-musl
+if rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+  ok target "$target"
 else
-  warn go "not found; only needed for make oracle-goldens / make fidelity (Go $want_go)"
+  bad target "run: rustup target add $target (rust-toolchain.toml does this on the next cargo run)"
 fi
 
-# The engine targets wasm32-unknown-unknown; the template apps it embeds target wasm32-wasip1.
-for target in wasm32-unknown-unknown wasm32-wasip1; do
-  if rustup target list --installed 2>/dev/null | grep -qx "$target"; then
-    ok wasm-target "$target"
-  else
-    bad wasm-target "run: rustup target add $target (rust-toolchain.toml does this on the next cargo run)"
-  fi
-done
-
-if command -v clang >/dev/null 2>&1; then ok clang "$(clang --version | head -1)"; else bad clang "needed to compile SQLite for WASM"; fi
-if command -v wasm-pack >/dev/null 2>&1; then ok wasm-pack "$(wasm-pack --version)"; else bad wasm-pack "run: make setup"; fi
+# The machine tooling (vm/) is TypeScript Node runs as is: Node 24 or newer.
+if command -v node >/dev/null 2>&1; then
+  major="$(node -p 'process.versions.node.split(".")[0]')"
+  if [ "$major" -ge 24 ]; then ok node "$(node --version)"; else bad node "$(node --version) is too old; vm/ needs Node 24+"; fi
+else
+  bad node "not found; vm/ needs Node 24+ (https://nodejs.org, or mise/nvm)"
+fi
 if command -v bun >/dev/null 2>&1; then ok bun "$(bun --version)"; else bad bun "install from https://bun.sh"; fi
 
 echo "End-to-end tests (optional)"
 if [ -n "${PLAYWRIGHT_CHROMIUM_PATH:-}" ] && [ -x "$PLAYWRIGHT_CHROMIUM_PATH" ]; then
   ok chromium "$PLAYWRIGHT_CHROMIUM_PATH"
-elif ls "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome >/dev/null 2>&1; then
-  ok chromium "found in ~/.cache/ms-playwright"
+elif ls -d "$HOME"/.cache/ms-playwright/chromium* "$HOME"/Library/Caches/ms-playwright/chromium* 2>/dev/null | grep -q .; then
+  ok chromium "found in Playwright's cache"
 else
   warn chromium "not found; run: cd frontend && bunx playwright install chromium"
 fi

@@ -1,0 +1,4 @@
+# The apps are static musl binaries linked with the toolchain's own lld, so no cross C toolchain
+# is needed. Read when cargo runs in apps/ (`make apps` does). Tests run on the host's target.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

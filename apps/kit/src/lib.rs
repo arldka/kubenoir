@@ -1,9 +1,11 @@
-//! What every template app needs: its image config, log lines in one format, and the two ways a
-//! container process ends (exit, or serve until killed).
-//!
-//! Apps are ordinary programs. Time is simulated by the engine: `sleep` returns at once in real
-//! time but moves the container's clock, so log lines land at the right simulated second.
+//! What every template app needs: its image config, log lines in one format, the two ways a
+//! container process ends (exit, or serve until killed), and the network: `serve` answers
+//! requests on a TCP port and `ask` makes one, both speaking a minimal HTTP/1.1 (so `wget` and
+//! probes get real answers). Apps are Linux programs (`aarch64-unknown-linux-musl`) packed as
+//! container images for the case's cluster (vm/lib/oci.ts).
 
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -35,19 +37,19 @@ pub fn error(message: &str) {
     log("ERROR", message);
 }
 
-/// Why a file operation failed, worded as the C library would (the WASI error numbers, not the
-/// host's, so the text is the same wherever the app runs).
+/// Why a file operation failed, worded as the C library would.
 pub fn io_reason(error: &std::io::Error) -> String {
-    match error.raw_os_error() {
-        Some(2) => "Permission denied".into(),
-        Some(20) => "File exists".into(),
-        Some(31) => "Is a directory".into(),
-        Some(44) => "No such file or directory".into(),
-        Some(54) => "Not a directory".into(),
-        Some(55) => "Directory not empty".into(),
-        Some(69) => "Read-only file system".into(),
-        _ => error.to_string(),
-    }
+    let reason = match error.kind() {
+        ErrorKind::NotFound => "No such file or directory",
+        ErrorKind::PermissionDenied => "Permission denied",
+        ErrorKind::AlreadyExists => "File exists",
+        ErrorKind::NotADirectory => "Not a directory",
+        ErrorKind::IsADirectory => "Is a directory",
+        ErrorKind::ReadOnlyFilesystem => "Read-only file system",
+        ErrorKind::DirectoryNotEmpty => "Directory not empty",
+        _ => return error.to_string(),
+    };
+    reason.into()
 }
 
 /// Log a fatal error and exit with code 1.
@@ -60,31 +62,11 @@ pub fn sleep(seconds: u64) {
     std::thread::sleep(Duration::from_secs(seconds));
 }
 
-/// Keep the process alive, as a server does. The engine sees the endless sleep and records the
-/// container as running for good.
+/// Keep the process alive, as a server does.
 pub fn serve_forever() -> ! {
     loop {
         sleep(3600);
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-#[link(wasm_import_module = "detective")]
-extern "C" {
-    #[link_name = "listen"]
-    fn host_listen(port: i32);
-}
-
-/// Declare the port this process accepts connections on. Nothing is bound: the engine's
-/// connectivity oracle uses the declaration to tell a refused connection from an accepted one.
-pub fn listen(port: u16) {
-    #[cfg(target_arch = "wasm32")]
-    // SAFETY: the host function only records the number.
-    unsafe {
-        host_listen(i32::from(port));
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = port;
 }
 
 /// A request to a server app.
@@ -110,51 +92,6 @@ impl Response {
     }
 }
 
-/// Run as a server on `port`. Started normally, the process declares the port and serves until
-/// killed. Asked to answer a request (the engine runs the same program again with
-/// `request <method> <path>` after the config), it prints `status: <code>` and the body from
-/// `handler`, and exits.
-pub fn serve(port: u16, handler: impl Fn(&Request) -> Response) -> ! {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(2).map(String::as_str) == Some("request") {
-        let request = Request {
-            method: args.get(3).cloned().unwrap_or_else(|| "GET".into()),
-            path: args.get(4).cloned().unwrap_or_else(|| "/".into()),
-        };
-        let response = handler(&request);
-        println!("status: {}", response.status);
-        if !response.body.is_empty() {
-            println!("{}", response.body);
-        }
-        std::process::exit(0)
-    }
-    listen(port);
-    serve_forever()
-}
-
-/// Whether the engine started this run to answer a request rather than to be a container.
-pub fn answering_request() -> bool {
-    std::env::args().nth(2).as_deref() == Some("request")
-}
-
-#[cfg(target_arch = "wasm32")]
-#[link(wasm_import_module = "detective")]
-extern "C" {
-    #[link_name = "request"]
-    fn host_request(
-        host: *const u8,
-        host_len: i32,
-        port: i32,
-        method: *const u8,
-        method_len: i32,
-        path: *const u8,
-        path_len: i32,
-        out: *mut u8,
-        out_cap: i32,
-        out_len: *mut u32,
-    ) -> i32;
-}
-
 /// Why a connection to another service was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetError {
@@ -173,43 +110,163 @@ pub struct Reply {
     pub body: String,
 }
 
-/// Send one request to `host:port`. The engine finds where it goes (DNS, Services, ready
-/// endpoints, the port the target program listens on) and asks the program there; nothing is
-/// sent over a network.
-pub fn ask(host: &str, port: u16, method: &str, path: &str) -> Result<Reply, NetError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let mut out = vec![0u8; 4096];
-        let mut len = 0u32;
-        // SAFETY: every pointer is valid for the length passed with it; the host writes at most
-        // `out_cap` bytes and the length of what it wrote.
-        let code = unsafe {
-            host_request(
-                host.as_ptr(),
-                host.len() as i32,
-                i32::from(port),
-                method.as_ptr(),
-                method.len() as i32,
-                path.as_ptr(),
-                path.len() as i32,
-                out.as_mut_ptr(),
-                out.len() as i32,
-                &mut len,
-            )
-        };
-        match code {
-            -1 => Err(NetError::NxDomain),
-            -3 => Err(NetError::Timeout),
-            code if code < 0 => Err(NetError::Refused),
-            status => Ok(Reply {
-                status: status as u16,
-                body: String::from_utf8_lossy(&out[..len as usize]).into_owned(),
-            }),
-        }
+/// How long a connection may take to open, and a request to be answered.
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Run as a server: listen on `port` and answer each request with `handler`, until killed. A port
+/// of 0 means no port: the process just stays up.
+pub fn serve(port: u16, handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> ! {
+    if port == 0 {
+        serve_forever()
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (host, port, method, path);
-        Err(NetError::Refused)
+    let listener = match TcpListener::bind(("0.0.0.0", port)) {
+        Ok(listener) => listener,
+        Err(e) => fatal(&format!("could not listen on :{port}: {e}")),
+    };
+    serve_on(listener, handler);
+    serve_forever()
+}
+
+/// Answer the connections `listener` accepts, each on its own thread: a client that connects and
+/// says nothing must not hold up the next one (a probe, with its one-second timeout).
+fn serve_on(listener: TcpListener, handler: impl Fn(&Request) -> Response + Send + Sync + 'static) {
+    let handler = std::sync::Arc::new(handler);
+    for stream in listener.incoming().flatten() {
+        let handler = std::sync::Arc::clone(&handler);
+        std::thread::spawn(move || {
+            let _ = answer(stream, &*handler);
+        });
+    }
+}
+
+/// Read one request, write the handler's response, close.
+fn answer(stream: TcpStream, handler: &impl Fn(&Request) -> Response) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut first = String::new();
+    reader.read_line(&mut first)?;
+    let mut words = first.split_whitespace();
+    let request = Request {
+        method: words.next().unwrap_or("GET").to_string(),
+        path: words.next().unwrap_or("/").to_string(),
+    };
+    // Skip the headers; nothing here reads them or a body.
+    let mut line = String::new();
+    while reader.read_line(&mut line)? > 0 && line.trim_end() != "" {
+        line.clear();
+    }
+    let response = handler(&request);
+    let mut stream = stream;
+    write!(
+        stream,
+        "HTTP/1.1 {} {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        response.status,
+        reason(response.status),
+        response.body.len() + 1,
+        response.body
+    )?;
+    writeln!(stream)?;
+    stream.flush()
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Status",
+    }
+}
+
+/// Send one request to `host:port` (a name the cluster's DNS resolves) and read the answer.
+pub fn ask(host: &str, port: u16, method: &str, path: &str) -> Result<Reply, NetError> {
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| NetError::NxDomain)?
+        .collect();
+    let addr = addrs.first().ok_or(NetError::NxDomain)?;
+    let mut stream = TcpStream::connect_timeout(addr, TIMEOUT).map_err(|e| match e.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => NetError::Timeout,
+        _ => NetError::Refused,
+    })?;
+    let io = |_| NetError::Timeout;
+    stream.set_read_timeout(Some(TIMEOUT)).map_err(io)?;
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(io)?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).map_err(|e| match e.kind() {
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => NetError::Refused,
+        _ => NetError::Timeout,
+    })?;
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw.as_str(), ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or(NetError::Refused)?;
+    Ok(Reply {
+        status,
+        body: body.strip_suffix('\n').unwrap_or(body).to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_round_trips_over_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let stream = listener.incoming().next().unwrap().unwrap();
+            answer(stream, &|r: &Request| {
+                Response::new(201, &format!("{} {}", r.method, r.path))
+            })
+            .unwrap();
+        });
+        let reply = ask("127.0.0.1", port, "STARTUP", "user=a&database=b").unwrap();
+        assert_eq!(
+            reply,
+            Reply {
+                status: 201,
+                body: "STARTUP user=a&database=b".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_silent_client_does_not_hold_up_the_next_one() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || serve_on(listener, |_: &Request| Response::new(200, "ok")));
+        // Connected, and says nothing: the server waits up to TIMEOUT for its request.
+        let _idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(ask("127.0.0.1", port, "GET", "/").unwrap().status, 200);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "answered after {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn nobody_listening_is_refused_and_no_name_is_nxdomain() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(ask("127.0.0.1", port, "GET", "/"), Err(NetError::Refused));
+        assert_eq!(ask("no-such-host.invalid", 80, "GET", "/"), Err(NetError::NxDomain));
     }
 }

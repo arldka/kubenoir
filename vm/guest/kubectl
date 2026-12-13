@@ -1,0 +1,47 @@
+#!/bin/sh
+# Kubenoire's kubectl: the real one (k3s's), with every command logged for the judge, one line
+# each: <start epoch> TAB <end epoch> TAB <exit status> TAB <id> TAB <each argument, base64>.
+#
+# Each call acts as `detective` (in system:masters, so with every right the admin has) with its
+# own id as the impersonated uid: the apiserver's audit log records that uid with every write
+# the call makes, which is how the judge knows exactly what a command touched. The judge reads
+# both logs; nothing else does. Bypassing this wrapper only costs the player their findings.
+REAL=/var/lib/rancher/k3s/data/current/bin/kubectl
+LOG=/var/log/kubenoire/commands.log
+export KUBECONFIG=${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}
+
+# The verb: the first word that is not a flag or a flag's value.
+verb=
+skip=0
+for arg in "$@"; do
+	if [ $skip = 1 ]; then skip=0; continue; fi
+	case $arg in
+		-n | --namespace | --context | --cluster | --user | --kubeconfig | -s | --server | -v | --v | \
+			--request-timeout | --as | --as-group | --as-uid | --token | --username | --password | \
+			--certificate-authority | --client-certificate | --client-key | --tls-server-name | \
+			--cache-dir | --log-file | --profile | --profile-output) skip=1 ;;
+		-*) ;;
+		*) verb=$arg; break ;;
+	esac
+done
+
+id=$(/bin/busybox cat /proc/sys/kernel/random/uuid)
+start=$(date +%s)
+log() {
+	{
+		printf '%s\t%s\t%s\t%s' "$start" "$(date +%s)" "$1" "$id"
+		shift
+		for a in "$@"; do printf '\t%s' "$(printf '%s' "$a" | base64 | tr -d '\n')"; done
+		printf '\n'
+	} >>$LOG 2>/dev/null
+}
+
+if [ "$verb" = edit ]; then
+	echo "We don't do that here, we are not that kind of people." >&2
+	log 1 "$@"
+	exit 1
+fi
+"$REAL" --as=detective --as-group=system:masters --as-uid="$id" "$@"
+status=$?
+log $status "$@"
+exit $status

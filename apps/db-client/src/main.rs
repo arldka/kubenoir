@@ -1,11 +1,11 @@
-//! A service that reads its PostgreSQL connection URL from the environment, connects, then
-//! serves. It fails the way a real client would: not set, not a URL, no such host, nobody
-//! listening there, or the server says no.
+//! A service that reads its PostgreSQL URL from the environment, connects, then serves. It fails
+//! the way a real client would: not set, not a URL, no such host, nobody listening there, or the
+//! server says no.
 //!
 //! The server is whatever the cluster has at that address: the connection goes through the
-//! engine's connectivity oracle to the program that listens there (a `postgres` pod). An image
-//! config with a `database` block predates that and describes the one server that exists, so the
-//! host and port are compared with it instead (scenarios move off it as they are reworked).
+//! cluster's DNS and Services to the program that listens there (a `postgres` pod). An image config
+//! with a `database` block describes the one server that exists instead, and the URL is compared
+//! with it (older cases).
 
 use serde::Deserialize;
 
@@ -142,15 +142,6 @@ fn main() {
     let listen_port = std::env::var(&config.port_env)
         .ok()
         .and_then(|p| p.trim().parse::<u16>().ok());
-    if kit::answering_request() {
-        // Asked a question, not started: answer without connecting to anything.
-        kit::serve(listen_port.unwrap_or(0), |request: &kit::Request| {
-            match request.path.as_str() {
-                "/healthz" => kit::Response::new(200, "ok"),
-                _ => kit::Response::new(200, &format!("{} {}", config.name, config.version)),
-            }
-        });
-    }
     kit::info(&format!("{} {} starting (pid 1)", config.name, config.version));
     kit::info("loading configuration from environment");
     let url = std::env::var(&config.database_url_env).unwrap_or_default();
@@ -180,7 +171,7 @@ fn main() {
     kit::info(&format!("connected to {url}"));
     let port = std::env::var(&config.port_env).unwrap_or_default();
     kit::info(&format!("listening on :{port}"));
-    kit::serve(listen_port.unwrap_or(0), |request: &kit::Request| {
+    kit::serve(listen_port.unwrap_or(0), move |request: &kit::Request| {
         match request.path.as_str() {
             "/healthz" => kit::Response::new(200, "ok"),
             _ => kit::Response::new(200, &format!("{} {}", config.name, config.version)),

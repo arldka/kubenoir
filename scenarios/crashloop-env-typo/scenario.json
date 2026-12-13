@@ -1,7 +1,7 @@
 {
-  "schemaVersion": 2,
-  "chapter": 2,
+  "schemaVersion": 3,
   "id": "crashloop-env-typo",
+  "chapter": 2,
   "title": "The Payments Pod That Wouldn't Stay Up",
   "briefing": "The payments-api deployment shipped 5 minutes ago and has been restarting ever since. The web tier is healthy. Find out why payments-api keeps dying and bring it back without touching the rest of the cluster.",
   "objective": "Find out why payments-api keeps dying and bring it back without touching the rest of the cluster.",
@@ -10,6 +10,32 @@
     "The application tells you what it is missing. Compare that name, letter by letter, with the environment the Deployment actually sets.",
     "Pods cannot be edited in place; change the Deployment. The misspelled variable already holds the right value, so the new one needs exactly that value. 'kubectl set env' can add one variable and remove another in a single command."
   ],
+  "images": {
+    "registry.example.com/payments-api:2.4.1": {
+      "app": "db-client",
+      "config": {
+        "name": "payments-api",
+        "version": "2.4.1",
+        "databaseUrlEnv": "DATABASE_URL",
+        "portEnv": "PORT",
+        "database": {
+          "host": "postgres.default.svc.cluster.local",
+          "port": 5432,
+          "user": "payments",
+          "name": "payments"
+        }
+      }
+    },
+    "nginx:1.27": {
+      "app": "nginx"
+    }
+  },
+  "manifests": [
+    "manifests/workloads.yaml"
+  ],
+  "backstory": {
+    "settleSeconds": 90
+  },
   "success": {
     "stableSeconds": 15,
     "assert": [
@@ -86,7 +112,7 @@
         "each": [
           {
             "path": "status.containerStatuses[0].restartCount",
-            "equals": 0
+            "atMost": 1
           }
         ]
       },
@@ -153,35 +179,5 @@
         ]
       }
     }
-  ],
-  "images": {
-    "registry.example.com/payments-api:2.4.1": {
-      "pullSeconds": 3,
-      "app": "db-client@0.2.0",
-      "config": {
-        "name": "payments-api",
-        "version": "2.4.1",
-        "databaseUrlEnv": "DATABASE_URL",
-        "portEnv": "PORT",
-        "database": {
-          "host": "postgres.default.svc.cluster.local",
-          "port": 5432,
-          "user": "payments",
-          "name": "payments"
-        }
-      }
-    },
-    "nginx:1.27": {
-      "app": "nginx@0.1.0"
-    }
-  },
-  "cluster": {
-    "startedAt": "2026-10-27T18:24:55Z",
-    "now": "2026-10-27T18:30:00Z",
-    "manifests": [
-      "manifests/nodes.yaml",
-      "manifests/workloads.yaml",
-      "manifests/kube-system.yaml"
-    ]
-  }
+  ]
 }

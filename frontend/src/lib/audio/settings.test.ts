@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { KeyValueStorage } from '../terminal/history';
+import type { KeyValueStorage } from './settings';
 import { DEFAULT_SETTINGS, createSettingsStore, gainFor, loadSettings } from './settings';
 
 function storage(initial?: string): KeyValueStorage & { data: Map<string, string> } {

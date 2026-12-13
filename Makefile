@@ -3,102 +3,74 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-# rustup's tools must win over any system Rust (which has no wasm target).
+# rustup's tools must win over any system Rust (which lacks the aarch64-musl target).
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-ENGINE := engine/Cargo.toml
-# Template container apps (wasm32-wasip1). Native engine builds embed them (the `bundled-apps`
-# feature); the browser fetches them from an app registry.
+# Template container apps and the case registry: Linux arm64 binaries, the cases' images.
 APPS := apps/Cargo.toml
-WASM_OUT := frontend/src/lib/wasm
-WASM := $(WASM_OUT)/engine_bg.wasm
-ENGINE_SOURCES := $(shell find engine/src -name '*.rs') engine/build.rs engine/Cargo.toml engine/Cargo.lock
-# Scenarios `make scenario-check` checks; override with SCENARIO=path/to/scenario.json.
-SCENARIO ?= $(wildcard scenarios/*/scenario.json)
 
-.PHONY: help setup doctor wasm apps registry scenario-check fmt lint test check build dev e2e preview-worker deploy oracle-goldens fidelity ci clean
+.PHONY: help setup doctor apps vm vm-check vm-test registry fmt lint test check build dev e2e preview-worker deploy ci clean
 
 help: ## Show this help
-	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[33m%-8s\033[0m %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[33m%-14s\033[0m %s\n", $$1, $$2}'
 
-setup: ## Install wasm-pack (if missing) and the frontend dependencies
-	@command -v wasm-pack >/dev/null || cargo install wasm-pack
+setup: vm/node_modules ## Install the frontend and machine tooling dependencies
 	cd frontend && bun install
 	@echo "For the browser tests also run: cd frontend && bunx playwright install chromium"
 
 doctor: ## Check the toolchain and say what to fix
 	@./scripts/doctor.sh
 
-# Rebuilt only when the engine's sources change. No apps inside: the browser fetches them.
-$(WASM): $(ENGINE_SOURCES)
-	wasm-pack build engine --target web --out-dir ../$(WASM_OUT) --no-default-features
+apps: ## Build the template apps and the case registry as arm64 Linux binaries
+	cd apps && cargo build --release --target aarch64-unknown-linux-musl
 
-wasm: $(WASM) ## Build the engine to WASM into the frontend
+# The cases' machine: k3s in unkernel (docs/vm.md). Needs Node 24.
+vm/node_modules: vm/package.json vm/package-lock.json
+	cd vm && npm ci
+	@touch $@
 
-apps: ## Build the template apps to wasm32-wasip1
-	cargo build --manifest-path $(APPS) --release --target wasm32-wasip1
+vm: apps vm/node_modules ## Build every case's cluster into the local registry (skips unchanged ones; FORCE=1); VM_SCENARIO=path for one
+	cd vm && $(if $(VM_SCENARIO),SCENARIO=$(abspath $(VM_SCENARIO))) node build.ts
 
-scenario-check: ## Check scenarios (and play their solution.json); SCENARIO=path to pick one
-	cargo run -q --manifest-path $(ENGINE) --bin scenario-check -- $(SCENARIO)
+vm-check: vm/node_modules ## Play every case's solution and alternates on its restored cluster (skips ones already passed; FORCE=1); VM_SCENARIO=path for one
+	cd vm && $(if $(VM_SCENARIO),SCENARIO=$(abspath $(VM_SCENARIO))) node check.ts
 
-registry: apps ## Check the scenarios and build the local registry into frontend/static/registry
-	cargo run -q --manifest-path $(ENGINE) --bin scenario-check -- $(wildcard scenarios/*/scenario.json)
-	bun scripts/build-registry.ts
+vm-test: vm/node_modules ## Type-check and unit-test the machine tooling and the judge
+	cd vm && npm run typecheck && npm test
+
+registry: vm ## Build the local registry into frontend/static/registry (same as `make vm`)
 
 fmt: ## Format the Rust code
-	cargo fmt --manifest-path $(ENGINE)
 	cargo fmt --all --manifest-path $(APPS)
 
 lint: ## Check formatting and run clippy with warnings as errors
-	cargo fmt --manifest-path $(ENGINE) --check
 	cargo fmt --all --manifest-path $(APPS) --check
-	cargo clippy --manifest-path $(ENGINE) --all-targets -- -D warnings
 	cargo clippy --manifest-path $(APPS) --all-targets -- -D warnings
 
-test: ## Run the engine, template app and frontend unit tests
-	cargo test --manifest-path $(ENGINE)
+test: vm-test ## Run the app, machine tooling and frontend unit tests
 	cargo test --manifest-path $(APPS)
 	cd frontend && bun run test
 
-check: $(WASM) registry ## Type-check the frontend
+check: ## Type-check the frontend
 	cd frontend && bun run check
 
-build: $(WASM) registry ## Production build of the frontend
+build: registry ## Production build of the frontend
 	cd frontend && bun run build
 
-dev: $(WASM) registry ## Start the dev server
+dev: registry ## Start the dev server
 	cd frontend && bun run dev
 
-e2e: $(WASM) registry ## Play the game in a real browser (Playwright)
+e2e: registry ## Play the game in Chromium (Playwright), the build served by wrangler dev as deployed
 	cd frontend && bun run test:e2e
 
-preview-worker: build ## Serve the production build the way the Cloudflare Worker will
+preview-worker: build ## Serve the production build with its Worker script (wrangler dev), as deployed
 	cd frontend && bunx wrangler dev
 
 deploy: build ## Deploy the build to the Cloudflare Worker (CI does this on main)
 	cd frontend && bunx wrangler deploy
 
-# Upstream fidelity: `oracle/` (Go, never shipped) runs upstream Kubernetes on the cases in
-# engine/tests/fidelity and writes the expected outputs the engine is tested against.
-FIDELITY := engine/tests/fidelity
-# Generated from upstream's Go types; checked in so the engine builds without Go.
-GOTYPES := engine/src/gotypes.rs
-TZNAMES := engine/src/tznames.rs
-GENERATED := $(FIDELITY) $(GOTYPES) $(TZNAMES)
-
-oracle-goldens: ## Regenerate the upstream fidelity goldens (needs Go)
-	@command -v go >/dev/null || { echo "oracle-goldens needs Go (version in oracle/go.mod)"; exit 1; }
-	cd oracle && go vet ./... && go run ./cmd/kubeoracle goldens ../$(FIDELITY)
-	cd oracle && go run ./cmd/kubeoracle gotypes ../$(GOTYPES)
-	cd oracle && go run ./cmd/kubeoracle tznames ../$(TZNAMES)
-
-fidelity: oracle-goldens ## Fail if the checked-in fidelity goldens are not what upstream produces
-	@git diff --exit-code -- $(GENERATED) || { echo "goldens are stale: run make oracle-goldens and review the diff"; exit 1; }
-	@test -z "$$(git status --porcelain --untracked-files=all -- $(GENERATED))" || { git status --short -- $(GENERATED); echo "untracked goldens: git add them"; exit 1; }
-
-ci: lint test fidelity check build e2e ## Everything CI runs
+ci: lint test check vm-check build e2e ## Everything CI runs
 
 clean: ## Remove build outputs
-	cargo clean --manifest-path $(ENGINE)
 	cargo clean --manifest-path $(APPS)
-	rm -rf $(WASM_OUT) frontend/static/registry frontend/build frontend/.svelte-kit frontend/test-results
+	rm -rf frontend/static/registry frontend/build frontend/.svelte-kit frontend/test-results

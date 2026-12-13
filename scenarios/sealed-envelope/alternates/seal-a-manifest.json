@@ -1,0 +1,6 @@
+[
+  {"kind": "eval", "command": "cat case/sticky-note.txt"},
+  {"kind": "eval", "command": "printf 'apiVersion: v1\\nkind: Secret\\nmetadata:\\n  name: db-credentials\\ndata:\\n  password: %s\\n' \"$(echo -n correct-horse | base64)\" > secret.yaml"},
+  {"kind": "eval", "command": "kubectl apply -f secret.yaml"},
+  {"kind": "advance", "seconds": 60}
+]

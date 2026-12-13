@@ -1,4 +1,0 @@
-spec:
-  securityContext:
-    $patch: replace
-    runAsNonRoot: true
